@@ -1,4 +1,17 @@
-# VibeDither (v1.1)
+# Vibe Dither 2.2
+
+Dither images and videos in one Windows window with keyboard-driven terminal controls and a live preview.
+
+**[Download Vibe Dither 2.2 for Windows](https://github.com/leonardofrito/VibeDither/releases/tag/v2.2.0)** · [Manual em português](v2/README.md) · [Rust source](v2/)
+
+Open the executable and press **O** to load media. Use **D / A / I / E** for effects, adjustments, ink and export. Zoom in exact pixel steps with **+ / -**. Pause with **Space** and step through frames with **, / .**. Hold **Shift** to move ten frames.
+
+Video requires FFmpeg and FFprobe beside the executable or on PATH. For a source build, run `cargo build --release --locked` inside `v2/`.
+
+---
+
+## Legacy version 1.1
+
 
 **High-performance, GPU-accelerated image and video dithering with a futuristic terminal aesthetic.**
 
