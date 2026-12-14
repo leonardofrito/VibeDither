@@ -256,8 +256,29 @@ impl Progress {
         Ok(())
     }
 }
+// Crop after rendering so dots, glyphs and diffusion match the preview exactly.
+fn output(src: &RgbaImage, s: &Settings, scale: u32) -> RgbaImage {
+    let frame = render(src, s, scale);
+    if s.get(Crop) == 0 {
+        return frame;
+    }
+    let [x, y, w, h] = s.crop(src.width(), src.height()).map(|n| n * scale);
+    image::imageops::crop_imm(&frame, x, y, w, h).to_image()
+}
 fn movie(m: &Video, path: &Path, s: &Settings, scale: u32, progress: &Progress) -> Result<()> {
     let mut decoder = Decoder::new(m, 0, false)?;
+    let gif = extension(path) == "gif";
+    let [_, _, width, height] = s.crop(m.width, m.height);
+    let rate = if gif {
+        m.fps.min(s.get(GifRate) as f64)
+    } else {
+        m.fps
+    };
+    let input_rate = if rate < m.fps {
+        rate.to_string()
+    } else {
+        m.rate.clone()
+    };
     let mut cmd = tool("ffmpeg");
     cmd.args([
         "-nostdin",
@@ -266,13 +287,13 @@ fn movie(m: &Video, path: &Path, s: &Settings, scale: u32, progress: &Progress) 
         "-pixel_format",
         "rgba",
         "-video_size",
-        &format!("{}x{}", m.width * scale, m.height * scale),
+        &format!("{}x{}", width * scale, height * scale),
         "-framerate",
-        &m.rate,
+        &input_rate,
         "-i",
         "pipe:0",
     ]);
-    if m.audio && s.get(Audio) > 0 {
+    if !gif && m.audio && s.get(Audio) > 0 {
         cmd.arg("-i").arg(&m.path).args([
             "-map",
             "0:v:0",
@@ -292,35 +313,48 @@ fn movie(m: &Video, path: &Path, s: &Settings, scale: u32, progress: &Progress) 
     if extension(path) == "mp4" {
         cmd.args(["-movflags", "+faststart"]);
     }
-    cmd.args([
-        "-vf",
-        "pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=in_range=pc:out_range=tv:out_color_matrix=bt709",
-        "-c:v",
-        "libx264",
-        "-crf",
-        &s.get(Crf).to_string(),
-        "-preset",
-        "fast",
-        "-tune",
-        "grain",
-        "-pix_fmt",
-        "yuv420p",
-        "-colorspace",
-        "bt709",
-        "-color_primaries",
-        "bt709",
-        "-color_trc",
-        "bt709",
-        "-y",
-    ])
-    .arg(path)
-    .stdin(Stdio::piped())
-    .stdout(Stdio::null());
+    if gif {
+        // One palette at a time bounds memory even on long clips. Preserve the
+        // selected pattern instead of adding a second layer of GIF dithering.
+        cmd.args(["-vf","split[a][b];[a]palettegen=stats_mode=single:reserve_transparent=0[p];[b][p]paletteuse=new=1:dither=none","-loop","0"]);
+    } else {
+        cmd.args([
+            "-vf",
+            "pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=in_range=pc:out_range=tv:out_color_matrix=bt709",
+            "-c:v",
+            "libx264",
+            "-crf",
+            &s.get(Crf).to_string(),
+            "-preset",
+            "fast",
+            "-tune",
+            "grain",
+            "-pix_fmt",
+            "yuv420p",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+        ]);
+    }
+    cmd.arg("-y")
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
     let mut enc = Process::start(&mut cmd)?;
     let mut input = enc.child.stdin.take().unwrap();
+    let mut written = 0u64;
     while let Some(raw) = decoder.read()? {
         progress.check()?;
-        if let Err(e) = input.write_all(render(&raw, s, scale).as_raw()) {
+        let index = progress.frames.load(Relaxed);
+        if rate < m.fps && (index as f64) < (written as f64 * m.fps / rate).round() {
+            progress.frames.fetch_add(1, Relaxed);
+            continue;
+        }
+        written += 1;
+        if let Err(e) = input.write_all(output(&raw, s, scale).as_raw()) {
             drop(input);
             enc.finish()?;
             return Err(e.into());
@@ -355,17 +389,18 @@ pub fn export(
     fs::File::create_new(&temp)?;
     let write = || -> Result<()> {
         progress.check()?;
-        if matches!(ext.as_str(), "mp4" | "mkv" | "mov") {
+        if matches!(ext.as_str(), "mp4" | "mkv" | "mov") || (ext == "gif" && video.is_some()) {
             let m = video.context("Load a video first")?;
             movie(m, &temp, s, scale, progress)?;
         } else {
             let format = match ext.as_str() {
                 "png" => ImageOutputFormat::Png,
+                "gif" => ImageOutputFormat::Gif,
                 "jpg" | "jpeg" => ImageOutputFormat::Jpeg(s.get(Quality) as u8),
                 "webp" => ImageOutputFormat::WebP,
-                _ => bail!("Use PNG, JPG, WebP, MP4, MOV or MKV"),
+                _ => bail!("Use GIF, PNG, JPG, WebP, MP4, MOV or MKV"),
             };
-            let mut out = render(src, s, scale);
+            let mut out = output(src, s, scale);
             if matches!(format, ImageOutputFormat::Jpeg(_)) {
                 for p in out.pixels_mut() {
                     let a = p[3] as u16;
@@ -400,6 +435,58 @@ pub fn export(
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "Requires VD_MOVIE and FFmpeg"]
+    fn animated_crop() -> Result<()> {
+        use image::AnimationDecoder;
+        let path =
+            PathBuf::from(std::env::var_os("VD_MOVIE").context("Set VD_MOVIE")?).canonicalize()?;
+        let movie = Video::probe(&path)?;
+        let src = preview(&movie, 0).recv()??;
+        let mut s = Settings::default();
+        s.set(Mode, 10);
+        s.set(Crop, 2);
+        s.set(BoxScale, 20);
+        s.set(GifRate, 12);
+        let [_, _, w, h] = s.crop(movie.width, movie.height);
+        let dest = std::env::temp_dir().join(format!("vibe-{}-test.gif", std::process::id()));
+        let p = Progress::default();
+        export(&src, Some(&movie), &s, &dest, &p)?;
+        let gif = image::codecs::gif::GifDecoder::new(fs::File::open(&dest)?)?;
+        let mut count = 0;
+        let mut ms = 0.;
+        for frame in gif.into_frames() {
+            let frame = frame?;
+            assert_eq!(frame.buffer().dimensions(), (w, h));
+            let (n, d) = frame.delay().numer_denom_ms();
+            ms += n as f64 / d as f64;
+            count += 1;
+        }
+        fs::remove_file(dest)?;
+        assert!(count > 1 && (ms / 1000. - movie.duration).abs() < 0.15);
+        Ok(())
+    }
+    #[test]
+    fn crop_is_exact_at_export_scale() {
+        let mut s = Settings::default();
+        let img = RgbaImage::from_fn(160, 90, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
+        s.set(Crop, 2);
+        s.set(BoxX, 100);
+        s.set(BoxY, -100);
+        s.set(BoxScale, 80);
+        assert_eq!(s.crop(160, 90), [88, 0, 72, 72]);
+        assert_eq!(
+            output(&img, &s, 2),
+            image::imageops::crop_imm(&render(&img, &s, 2), 176, 0, 144, 144).to_image()
+        );
+        for id in 0..=8 {
+            s.set(Crop, id);
+            for &(w, h) in &[(1, 1), (9, 87), (1080, 1920), (1920, 1080)] {
+                let [x, y, a, b] = s.crop(w, h);
+                assert!(a > 0 && b > 0 && x + a <= w && y + b <= h);
+            }
+        }
+    }
+    #[test]
     fn still_exports_are_safe_and_decodable() -> Result<()> {
         let tmp = std::env::temp_dir().join(format!("v2-test-{}", std::process::id()));
         fs::create_dir(&tmp)?;
@@ -407,12 +494,12 @@ mod tests {
         let mut s = Settings::default();
         s.set(Scale, 1);
         let progress = Progress::default();
-        for ext in ["png", "webp", "jpg"] {
+        for ext in ["png", "webp", "jpg", "gif"] {
             let output = tmp.join(format!("art.{ext}"));
             export(&img, None, &s, &output, &progress)?;
             assert_eq!(image::image_dimensions(&output)?, (70, 98));
             let decoded = image::open(&output)?.into_rgba8();
-            if ext != "jpg" {
+            if ext != "jpg" && ext != "gif" {
                 assert_eq!(decoded, render(&img, &s, 2));
             }
             assert!(export(&img, None, &s, &output, &progress).is_err());

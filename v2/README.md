@@ -1,4 +1,4 @@
-# Vibe Dither 2.2
+# Vibe Dither 2.3
 
 Abra **Vibe Dither V2.exe** na raiz do projeto. A janela reúne o terminal e a imagem e aparece no Alt+Tab. Comece com o planeta de demonstração ou abra um arquivo com **O**.
 
@@ -11,6 +11,7 @@ Abra **Vibe Dither V2.exe** na raiz do projeto. A janela reúne o terminal e a i
 | Tab / Shift+Tab | Próxima aba ou anterior |
 | Setas verticais | Escolher controle |
 | Setas horizontais | Alterar valor. Segure Shift para passos maiores |
+| Ctrl+← / → | Passos de 0,1 nos ângulos, espaçamento e diâmetro dos pontos de Stippling |
 | Enter / Esc | Abrir lista, confirmar ou cancelar |
 | Clique ou arraste | Escolher opções ou mudar valores nas barras |
 | R / Shift+R | Restaurar o controle ou todas as configurações |
@@ -40,10 +41,21 @@ O encaixe escolhe a maior ampliação inteira que cabe na janela. Se a imagem fo
 - Em Halftone, Stippling e Line screen, escolha **Ink → Edges → Hard** para usar exclusivamente as cores da paleta. Smooth, a opção inicial, suaviza o contorno de cada marca misturando tinta e papel. Clear paper gera fundo transparente em PNG e WebP. Para preservar as cores exatas, prefira PNG ou WebP sem perdas.
 - **C** abre o editor grande de curvas. Selecione Master, Red, Green ou Blue. Clique para criar um ponto ou arraste para mover. Use Insert e Delete para adicionar ou remover. Os controles Input e Output permitem ajustes precisos. R em Input ou Output restaura a curva do canal. Um novo preset de luz substitui os ajustes anteriores.
 
+## ASCII
+
+Em **D → Method → ASCII**, escolha Classic, Detail, Blocks, Binary ou Lines. **Mono font** alterna entre Consolas, Courier New e Lucida Console. A altura da célula controla o tamanho do texto. A largura acompanha a fonte.
+
+- **Edit set** abre o editor. Digite ou cole com Ctrl+V até 128 caracteres distintos. Backspace apaga um, Delete limpa tudo, Enter aplica e Esc cancela. Símbolos sem glifo na fonte são ignorados.
+- **Auto map** mede a cobertura de cada caractere na fonte e no tamanho escolhidos. Desligue para usar a ordem digitada, da menor para a maior quantidade de tinta.
+- **Add blank** inclui ou remove o espaço com um clique ou Enter. **Background** escolhe se ficam vazias as sombras (Dark) ou as luzes (Light). Para transparência em imagens, escolha uma paleta diferente de Source RGB e ligue **Ink → Clear paper**.
+- A saída é uma imagem ou vídeo com os caracteres desenhados. Os ajustes e a paleta também valem para o ASCII.
+
 ## Exportar
 
 Em **E → Format**, use as setas ou abra a lista. Escolha a escala e pressione **Ctrl+S** para escolher o destino na janela do Windows. O app sugere um nome novo e protege arquivos existentes.
 
+- **Crop ratio** mostra a caixa verde na aba Export. Escolha Original, 1:1, 16:9, 9:16, 4:3, 3:4, 4:5 ou Free. Em **Crop size**, use ← e → para redimensionar. Em Free, ajuste Width e Height separadamente. Use **Ctrl+setas** para deslocar a caixa e Shift para acelerar. Off restaura o quadro inteiro. O corte vale para a duração inteira do vídeo e também funciona em imagens. A moldura fica apenas na prévia.
+- **GIF animated** salva o vídeo em loop sem áudio. GIF fps começa em 15 e respeita a taxa da fonte. O formato tem até 256 cores por quadro. Com uma imagem aberta, GIF salva um quadro estático.
 - PNG e WebP preservam transparência. JPEG usa fundo branco.
 - Para vídeo, MP4, MOV e MKV processam o filme inteiro em H.264. Os formatos com “frame” salvam apenas o quadro pausado.
 - A prévia é silenciosa. Audio ligado inclui a primeira faixa de áudio em AAC quando disponível. CRF menor preserva mais detalhe e aumenta o arquivo.

@@ -1,8 +1,10 @@
-# Vibe Dither 2.2
+# Vibe Dither 2.3
 
 Dither images and videos in one Windows window with keyboard-driven terminal controls and a live preview.
 
-**[Download Vibe Dither 2.2 for Windows](https://github.com/leonardofrito/VibeDither/releases/tag/v2.2.0)** · [Manual em português](v2/README.md) · [Rust source](v2/)
+**[Download Vibe Dither 2.3 for Windows](https://github.com/leonardofrito/VibeDither/releases/tag/v2.3.0)** · [Manual em português](v2/README.md) · [Rust source](v2/)
+
+New in 2.3 — choose ASCII under Dither for custom characters and automatic mapping by ink coverage. Export now includes animated GIFs and adjustable crop ratios. Hold Ctrl with Left or Right for fine angle and spacing adjustments.
 
 Open the executable and press **O** to load media. Use **D / A / I / E** for effects, adjustments, ink and export. Zoom in exact pixel steps with **+ / -**. Pause with **Space** and step through frames with **, / .**. Hold **Shift** to move ten frames.
 

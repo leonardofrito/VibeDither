@@ -216,11 +216,11 @@ struct Mark {
 fn screen(src: &RgbaImage, s: &Settings, k: usize, scale: u32) -> Vec<u8> {
     let stipple = s.get(Mode) == 1;
     let line = s.get(Mode) == 2;
-    let pitch = s.get(if stipple { Gap } else { Pitch }) as f32;
+    let pitch = s.decimal(if stipple { Gap } else { Pitch });
     let angle = if stipple {
         0.
     } else {
-        s.get([RedAngle, GreenAngle, BlueAngle, Angle][k]) as f32
+        s.decimal([RedAngle, GreenAngle, BlueAngle, Angle][k])
     };
     let (sin, cos) = angle.to_radians().sin_cos();
     let factor = scale as f32;
@@ -258,11 +258,7 @@ fn screen(src: &RgbaImage, s: &Settings, k: usize, scale: u32) -> Vec<u8> {
     let mut bands: Vec<Vec<Mark>> = (0..h.div_ceil(BAND)).map(|_| Vec::new()).collect();
     let shape = if stipple { 0 } else { s.get(Shape) };
     let seed = s.get(Seed);
-    let margin = if stipple {
-        s.get(Diameter) as f32
-    } else {
-        pitch
-    };
+    let margin = if stipple { s.decimal(Diameter) } else { pitch };
     let (sw, sh) = (src.width() as f32, src.height() as f32);
     let (cx, cy) = (sw * 0.5, sh * 0.5);
     let nx = ((cx * cos.abs() + cy * sin.abs() + margin) / pitch).ceil() as i32 + 1;
@@ -305,7 +301,7 @@ fn screen(src: &RgbaImage, s: &Settings, k: usize, scale: u32) -> Vec<u8> {
                 if noise(i, j, seed + 2) >= t.sqrt() * s.pct(Density) {
                     continue;
                 }
-                (s.get(Diameter) as f32 * 0.5 * (0.26 + 0.74 * t.sqrt())).max(1.)
+                (s.decimal(Diameter) * 0.5 * (0.26 + 0.74 * t.sqrt())).max(1.)
             } else {
                 // Invert covered area in a unit cell. Dots meet at the
                 // midtones, then overlap to close up the paper in shadows.
@@ -385,6 +381,9 @@ fn screen(src: &RgbaImage, s: &Settings, k: usize, scale: u32) -> Vec<u8> {
 pub fn render(src: &RgbaImage, s: &Settings, scale: u32) -> RgbaImage {
     let src = adjust(src, s);
     let mode = s.get(Mode);
+    if mode == 10 {
+        return crate::ascii::render(&src, s, scale);
+    }
     let rgb = s.get(Palette) == 1;
     let invert = s.get(Invert) == 1;
     let mix = if mode == 9 { 0 } else { s.get(Blend) as u32 };
@@ -555,6 +554,7 @@ mod tests {
             assert!(image.pixels().zip(src.pixels()).all(|(a, b)| a[3] == b[3]));
             seen.push(image);
         }
+        s.set(Mode, 9); // Continuous with Source RGB is the identity.
         s.set(Palette, 1);
         assert_eq!(src, render(&src, &s, 1));
     }
@@ -707,7 +707,7 @@ mod indexed_tests {
                 .map(|c| crate::settings::rgb(c.hsb))
                 .collect::<Vec<_>>();
             assert_eq!(slots.len(), 1 << bits);
-            for method in 0..10 {
+            for method in 0..=10 {
                 s.set(Mode, method);
                 let image = render(&src, &s, 1);
                 assert!(image

@@ -17,7 +17,7 @@ pub struct Spec {
     pub unit: &'static str,
 }
 controls! {
-    Mode:"Method",0,9,0,"";
+    Mode:"Method",0,10,0,"";
     Pitch:"Spacing",4,60,12,"px";
     Angle:"Angle",-90,90,30,"deg";
     Gain:"Ink gain",-160,160,0,"%";
@@ -68,12 +68,26 @@ controls! {
     GreenAngle:"Green angle",-90,90,45,"deg";
     BlueAngle:"Blue angle",-90,90,30,"deg";
     Softness:"Transition",0,100,55,"%";
-    ImageFormat:"Format",0,2,0,"";
-    VideoFormat:"Format",0,5,0,"";
+    ImageFormat:"Format",0,3,0,"";
+    VideoFormat:"Format",0,6,0,"";
     Save:"Save as",0,0,0,"";
+    Crop:"Crop ratio",0,8,0,"";
+    BoxScale:"Crop size",1,100,100,"%";
+    BoxHeight:"Height",1,100,100,"%";
+    BoxX:"Position X",-100,100,0,"%";
+    BoxY:"Position Y",-100,100,0,"%";
+    GifRate:"GIF fps",1,50,15,"fps";
+    GlyphSet:"Characters",0,5,0,"";
+    Typeface:"Mono font",0,2,0,"";
+    FontSize:"Cell height",6,96,16,"px";
+    AutoMap:"Auto map",0,1,1,"";
+    Blank:"Add blank",0,1,1,"";
+    CustomText:"Edit set",0,0,0,"";
+    Paper:"Background",0,1,0,"";
+
 }
 use Control::*;
-pub const METHODS: [&str; 10] = [
+pub const METHODS: [&str; 11] = [
     "Halftone",
     "Stippling",
     "Line screen",
@@ -84,6 +98,7 @@ pub const METHODS: [&str; 10] = [
     "Random",
     "Threshold",
     "Continuous",
+    "ASCII",
 ];
 pub const PALETTES: [&str; 11] = [
     "Black / white",
@@ -122,12 +137,18 @@ pub const ADJUST: &[Control] = &[
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 pub struct Settings {
     values: Vec<i32>,
+    #[serde(default)]
+    fractions: [i8; 7],
+    #[serde(default = "default_chars")]
+    pub chars: String,
     pub curves: [Vec<[i32; 2]>; 4],
     pub swatches: Vec<Swatch>,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            fractions: [0; 7],
+            chars: default_chars(),
             values: CONTROLS.iter().map(|c| c.initial).collect(),
             curves: default_curves(),
             swatches: vec![
@@ -137,7 +158,15 @@ impl Default for Settings {
         }
     }
 }
+fn default_chars() -> String {
+    ".:-=+*#%@".into()
+}
+const FINE: [Control; 7] = [Angle, RedAngle, GreenAngle, BlueAngle, Pitch, Gap, Diameter];
 impl Control {
+    pub fn fine(self) -> Option<usize> {
+        FINE.iter().position(|&c| c == self)
+    }
+
     pub fn spec(self) -> &'static Spec {
         &CONTROLS[self as usize]
     }
@@ -149,16 +178,85 @@ impl Control {
             Look => &LIGHTS,
             Shape => &["Round", "Diamond", "Square"],
             Matrix => &["2 x 2", "4 x 4", "8 x 8"],
-            Invert | Audio | Cutout => &["Off", "On"],
+            AutoMap | Blank | Invert | Audio | Cutout => &["Off", "On"],
             Scale => &["1x", "2x", "4x"],
-            ImageFormat => &["PNG", "JPEG", "WebP"],
-            VideoFormat => &["MP4", "MOV", "MKV", "PNG frame", "JPEG frame", "WebP frame"],
+            ImageFormat => &["PNG", "JPEG", "WebP", "GIF"],
+            VideoFormat => &[
+                "MP4",
+                "MOV",
+                "MKV",
+                "PNG frame",
+                "JPEG frame",
+                "WebP frame",
+                "GIF animated",
+            ],
+            Crop => &[
+                "Off", "Original", "1:1", "16:9", "9:16", "4:3", "3:4", "4:5", "Free",
+            ],
+            GlyphSet => &["Classic", "Detail", "Blocks", "Binary", "Lines", "Custom"],
+            Paper => &["Dark", "Light"],
+            Typeface => &["Consolas", "Courier New", "Lucida Console"],
             Channel => &["Master", "Red", "Green", "Blue"],
             _ => return None,
         })
     }
 }
 impl Settings {
+    // Export framing is drawn by the window. Moving it never changes the underlying image.
+    pub fn same_preview(&self, other: &Self) -> bool {
+        self.values[..Scale as usize] == other.values[..Scale as usize]
+            && self.values[Blend as usize..ImageFormat as usize]
+                == other.values[Blend as usize..ImageFormat as usize]
+            && self.values[GlyphSet as usize..] == other.values[GlyphSet as usize..]
+            && self.fractions == other.fractions
+            && self.chars == other.chars
+            && self.swatches == other.swatches
+            && self.curves == other.curves
+    }
+    pub fn glyphs(&self) -> &str {
+        match self.get(GlyphSet) {
+            0 => ".:-=+*#%@",
+            1 => ".'^\x22,:;Il!i~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$",
+            2 => "░▒▓█",
+            3 => "01",
+            4 => r".-|/\+=#",
+            _ => &self.chars,
+        }
+    }
+    pub fn decimal(&self, c: Control) -> f32 {
+        self.get(c) as f32 + c.fine().map_or(0., |i| self.fractions[i] as f32 / 10.)
+    }
+    pub fn nudge(&mut self, c: Control, tenths: i32) {
+        let i = c.fine().unwrap();
+        let n = (self.get(c) * 10 + self.fractions[i] as i32 + tenths)
+            .clamp(10 * c.spec().min, 10 * c.spec().max);
+        self.set(c, n / 10);
+        self.fractions[i] = (n % 10) as i8;
+    }
+    // Normalized offsets keep a saved crop inside media of any size.
+    pub fn crop(&self, w: u32, h: u32) -> [u32; 4] {
+        let ratio = match self.get(Crop) {
+            0 => return [0, 0, w, h],
+            2 => 1.,
+            3 => 16. / 9.,
+            4 => 9. / 16.,
+            5 => 4. / 3.,
+            6 => 3. / 4.,
+            7 => 4. / 5.,
+            _ => w as f64 / h as f64,
+        };
+        let size = self.get(BoxScale) as f64 / 100.;
+        let width = (w as f64).min(h as f64 * ratio);
+        let cw = (width * size).round().clamp(1., w as f64) as u32;
+        let height = if self.get(Crop) == 8 {
+            h as f64 * self.get(BoxHeight) as f64 / 100.
+        } else {
+            width * size / ratio
+        };
+        let ch = height.round().clamp(1., h as f64) as u32;
+        let offset = |n, c| (n * (self.get(c) + 100) as u32 + 100) / 200;
+        [offset(w - cw, BoxX), offset(h - ch, BoxY), cw, ch]
+    }
     pub fn valid(&self) -> bool {
         self.values.len() == CONTROLS.len()
             && self
@@ -166,6 +264,16 @@ impl Settings {
                 .iter()
                 .zip(CONTROLS)
                 .all(|(v, c)| (c.min..=c.max).contains(v))
+            && !self.chars.is_empty()
+            && self.chars.chars().count() <= 128
+            && self
+                .chars
+                .chars()
+                .all(|c| !c.is_control() && !c.is_whitespace())
+            && FINE.iter().enumerate().all(|(i, &c)| {
+                (-9..=9).contains(&self.fractions[i])
+                    && (c.spec().min as f32..=c.spec().max as f32).contains(&self.decimal(c))
+            })
             && self.curves.iter().all(|v| {
                 v.len() >= 2
                     && v.iter().flatten().all(|n| (0..=255).contains(n))
@@ -188,6 +296,9 @@ impl Settings {
         self.get(c) as f32 / 100.
     }
     pub fn set(&mut self, c: Control, value: i32) {
+        if let Some(i) = c.fine() {
+            self.fractions[i] = 0;
+        }
         let v = value.clamp(c.spec().min, c.spec().max);
         match c {
             Hue | Sat | Value => {
@@ -257,6 +368,9 @@ impl Settings {
             Node => return format!("{} / {}", n + 1, self.points().len()),
             _ => (),
         }
+        if c.fine().is_some() {
+            return format!("{:.1}{}", self.decimal(c), c.spec().unit);
+        }
         if c == Exposure {
             return format!("{:+.1} EV", n as f32 / 10.);
         }
@@ -274,6 +388,9 @@ impl Settings {
                     4..=6 => vec![Pixel, Threshold, Strength],
                     7 => vec![Pixel, Threshold, Strength, Seed],
                     8 => vec![Pixel, Threshold],
+                    10 => vec![
+                        GlyphSet, CustomText, Typeface, FontSize, AutoMap, Blank, Paper,
+                    ],
                     _ => vec![],
                 });
                 if self.get(Palette) == 1 {
@@ -283,12 +400,12 @@ impl Settings {
                 }
                 list.extend([Palette, Invert]);
                 if self.get(Palette) == 10
-                    || (self.get(Palette) != 1 && self.get(Mode) < 9)
+                    || (self.get(Palette) != 1 && self.get(Mode) != 9)
                     || (3..=8).contains(&self.get(Mode))
                 {
                     list.push(Bits);
                 }
-                if self.get(Mode) != 9 {
+                if self.get(Mode) < 9 {
                     list.push(Blend);
                 }
                 list
@@ -297,15 +414,15 @@ impl Settings {
             2 => {
                 let mut list = vec![Palette, Invert];
                 if self.get(Palette) == 10
-                    || (self.get(Palette) != 1 && self.get(Mode) < 9)
+                    || (self.get(Palette) != 1 && self.get(Mode) != 9)
                     || (3..=8).contains(&self.get(Mode))
                 {
                     list.push(Bits);
                 }
-                if self.get(Palette) != 1 && self.get(Mode) < 3 {
+                if self.get(Palette) != 1 && matches!(self.get(Mode), 0..=2 | 10) {
                     list.push(Edges);
                 }
-                if self.get(Palette) >= 5 && self.get(Mode) != 9 {
+                if self.get(Palette) >= 5 && self.get(Mode) < 9 {
                     list.push(Blend);
                 }
                 if self.get(Palette) != 1 && !video {
@@ -321,7 +438,16 @@ impl Settings {
                 match self.extension(video) {
                     "mp4" | "mov" | "mkv" => list.extend([Crf, Audio]),
                     "jpg" => list.push(Quality),
+                    "gif" if video => list.push(GifRate),
                     _ => (),
+                }
+                list.push(Crop);
+                if self.get(Crop) != 0 {
+                    list.push(BoxScale);
+                    if self.get(Crop) == 8 {
+                        list.push(BoxHeight);
+                    }
+                    list.extend([BoxX, BoxY]);
                 }
                 list.push(Save);
                 list
@@ -330,9 +456,9 @@ impl Settings {
     }
     pub fn extension(&self, video: bool) -> &'static str {
         if video {
-            ["mp4", "mov", "mkv", "png", "jpg", "webp"][self.get(VideoFormat) as usize]
+            ["mp4", "mov", "mkv", "png", "jpg", "webp", "gif"][self.get(VideoFormat) as usize]
         } else {
-            ["png", "jpg", "webp"][self.get(ImageFormat) as usize]
+            ["png", "jpg", "webp", "gif"][self.get(ImageFormat) as usize]
         }
     }
     pub fn curve(&self, ch: usize) -> [u8; 256] {
@@ -480,7 +606,16 @@ impl Swatch {
 }
 impl Settings {
     pub fn load(bytes: &[u8]) -> anyhow::Result<Self> {
-        let data: serde_json::Value = serde_json::from_slice(bytes)?;
+        let mut data: serde_json::Value = serde_json::from_slice(bytes)?;
+        if let Some(values) = data["values"].as_array_mut() {
+            if values.len() == Save as usize + 1 {
+                values.extend(
+                    CONTROLS[values.len()..]
+                        .iter()
+                        .map(|c| serde_json::Value::from(c.initial)),
+                );
+            }
+        }
         let s = if data.get("swatches").is_some() {
             serde_json::from_value::<Self>(data)?
         } else if let Some(stops) = data["stops"].as_array() {

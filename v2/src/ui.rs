@@ -88,7 +88,12 @@ fn swatches(s: &Settings, width: usize, editing: bool) -> Row {
 }
 fn field(s: &Settings, c: Control, focus: bool, w: usize) -> Row {
     let spec = c.spec();
-    let name = format!(" {:<13}", spec.name);
+    let label = if c == BoxScale && s.get(Crop) == 8 {
+        "Width"
+    } else {
+        spec.name
+    };
+    let name = format!(" {label:<13}");
     let mut line = vec![if focus {
         badge(format!(">{name}"))
     } else {
@@ -96,6 +101,10 @@ fn field(s: &Settings, c: Control, focus: bool, w: usize) -> Row {
     }];
     let value = s.label(c);
     let color = if focus { GREEN } else { DIM };
+    if c == CustomText {
+        line.push(txt(" [Enter] Type or paste...", color));
+        return Row::from(line);
+    }
     if c == Save {
         return Row::from(if focus {
             badge(" > Save as...   [Ctrl+S] ")
@@ -160,9 +169,16 @@ fn help(c: Control) -> &'static str {
         Mode => "Enter lists methods. Left/right previews.",
         Blend => "Mix original tones into the pattern.",
         Cutout => "Make paper transparent in PNG and WebP.",
-        Gap | Diameter => "Larger dots overlap. Spacing sets the grid.",
-        Pitch => "Spacing is measured in source pixels.",
-        Angle => "Rotate the entire screen as one grid.",
+        Gap | Diameter | Pitch => "Ctrl + Left/Right adjusts by 0.1 px.",
+        Angle | RedAngle | GreenAngle | BlueAngle => "Ctrl + Left/Right rotates by 0.1 degrees.",
+        Crop => "Choose a ratio, then adjust size and position.",
+        BoxScale | BoxX | BoxY | BoxHeight => "Left/right resize or move. Ctrl+arrows pan crop.",
+        GlyphSet | CustomText => "Edit set opens the character editor.",
+        AutoMap => "Sort glyphs by actual coverage, light to dark.",
+        Paper => "Choose which tones become empty cells.",
+        Blank => "Include a space for empty background cells.",
+        FontSize => "Height in source pixels. Width follows font.",
+        GifRate => "Loop forever, silent. Capped at source fps.",
         Jitter | Seed => "The pattern stays fixed across frames.",
         Palette => "Choose Custom in Ink to edit each color.",
         Bits => "1, 2, 3 or 4 bits: 2, 4, 8 or 16 colors.",
@@ -175,7 +191,7 @@ fn help(c: Control) -> &'static str {
         Size => "Resize dots without moving their centers.",
         Softness => "Smooth changes in line thickness.",
         ImageFormat | VideoFormat => "Left/right changes format. Ctrl+S saves.",
-        RedAngle | BlueAngle | GreenAngle => "Rotate one channel independently.",
+
         Look => "Light presets replace current adjustments.",
         Strength => "Blend in more or less of the pattern.",
         _ => "Shift + arrows moves faster. R resets one.",
@@ -195,6 +211,7 @@ struct App {
     original: bool,
     tab: usize,
     cursor: usize,
+    typing: Option<String>,
     menu: Option<Settings>,
     opening: bool,
     large_curve: bool,
@@ -223,6 +240,7 @@ impl App {
             original: false,
             tab: 0,
             cursor: 0,
+            typing: None,
             menu: None,
             opening: false,
             large_curve: false,
@@ -287,7 +305,11 @@ impl App {
         } else {
             (self.s.get(c) + d).clamp(field.min, field.max)
         };
-        self.s.set(c, value);
+        if c.fine().is_some() {
+            self.s.nudge(c, d * 10);
+        } else {
+            self.s.set(c, value);
+        }
         self.follow(c);
         if self.menu.is_none() {
             self.remember(prev);
@@ -394,7 +416,48 @@ impl App {
         }
         Ok(())
     }
+    fn edit_text(&mut self, k: KeyEvent) -> Result<()> {
+        let text = self.typing.as_mut().unwrap();
+        match k.code {
+            Esc => self.typing = None,
+            Enter if !text.is_empty() => {
+                let before = self.s.clone();
+                self.s.chars = self.typing.take().unwrap();
+                self.s.set(GlyphSet, 5);
+                self.remember(before);
+                self.edit();
+            }
+            Backspace => {
+                text.pop();
+            }
+            Delete => text.clear(),
+            Char(c) => {
+                let input = if k.modifiers.contains(KeyModifiers::CONTROL) {
+                    if c != 'v' {
+                        return Ok(());
+                    }
+                    arboard::Clipboard::new()?.get_text()?
+                } else {
+                    c.to_string()
+                };
+                for glyph in input.chars().take(4096) {
+                    if !glyph.is_control()
+                        && !glyph.is_whitespace()
+                        && text.chars().count() < 128
+                        && !text.contains(glyph)
+                    {
+                        text.push(glyph);
+                    }
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
     fn key(&mut self, k: KeyEvent) -> Result<()> {
+        if self.typing.is_some() {
+            return self.edit_text(k);
+        }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let key = match k.code {
@@ -531,8 +594,41 @@ impl App {
             Char('4') => self.view = View::default(),
             Insert if self.point_mode() => self.point(false),
             Delete if self.point_mode() => self.point(true),
+            Enter if c == CustomText => {
+                self.typing = Some(if self.s.get(GlyphSet) == 5 {
+                    self.s.chars.clone()
+                } else {
+                    String::new()
+                })
+            }
+            Enter if c == Blank => self.change(Blank, 1),
             Enter if c == Bits => self.change(Bits, 1),
             Enter if c == Save => self.key(KeyEvent::new(Char('s'), KeyModifiers::CONTROL))?,
+            Left | Right if ctrl && c.fine().is_some() => {
+                let before = self.s.clone();
+                self.s.nudge(c, if key == Left { -1 } else { 1 });
+                self.remember(before);
+                self.edit();
+            }
+            Left | Right | Up | Down if ctrl && self.tab == 3 && self.s.get(Crop) != 0 => {
+                let before = self.s.clone();
+                let axis = if matches!(key, Left | Right) {
+                    BoxX
+                } else {
+                    BoxY
+                };
+                self.s.set(
+                    axis,
+                    self.s.get(axis)
+                        + if matches!(key, Left | Up) {
+                            -step
+                        } else {
+                            step
+                        },
+                );
+                self.remember(before);
+                self.edit();
+            }
             Left | Right | Up | Down if ctrl => {
                 match key {
                     Left => self.view.x += 80,
@@ -556,6 +652,8 @@ impl App {
 
 #[derive(Clone, Copy, Debug)]
 enum Hit {
+    ApplyText,
+    CancelText,
     None,
     Header,
     Tools,
@@ -636,7 +734,7 @@ impl App {
         p.button(
             Row::from(vec![
                 badge(" VIBE DITHER "),
-                txt("  v2.2 ", GREEN),
+                txt("  v2.3 ", GREEN),
                 txt(
                     format!("{:>len$}", "[?] Help   [Q] Quit", len = w - 20),
                     DIM,
@@ -645,6 +743,26 @@ impl App {
             Hit::Header,
         );
         p.line(txt("=".repeat(w), GREEN));
+        if let Some(text) = &self.typing {
+            p.line(rule("ASCII / Custom characters", w));
+            p.line(txt(" Type here or paste with Ctrl+V", WHITE));
+            p.line(txt(" Use Add blank for a background space.", DIM));
+            p.line(Row::default());
+            for chunk in format!("{text}_").chars().collect::<Vec<_>>().chunks(w - 4) {
+                p.line(txt(
+                    format!("  {}", chunk.iter().collect::<String>()),
+                    GREEN,
+                ));
+            }
+            p.line(txt(
+                format!(" {} / 128 unique characters", text.chars().count()),
+                DIM,
+            ));
+            p.line(txt(" Backspace erase one    Delete clear all", WHITE));
+            p.button(badge(" [Enter] Apply set "), Hit::ApplyText);
+            p.button(txt(" [Esc] Cancel", WHITE), Hit::CancelText);
+            return p;
+        }
         if self.help {
             p.line(rule("Keyboard", w));
             for (key, action) in [
@@ -653,6 +771,7 @@ impl App {
                 ("Up Down", "Select control"),
                 ("Left Right", "Change value"),
                 ("Shift + arrows", "Large steps"),
+                ("Ctrl + arrows", "Fine step / move crop"),
                 ("Enter / Esc", "List or accept / back"),
                 ("R / Shift R", "Reset one / reset all"),
                 ("Ctrl Z / Y", "Undo / redo"),
@@ -827,6 +946,7 @@ impl App {
                 }
                 let group = match c {
                     Mode => Some("Dither controls"),
+                    Crop => Some("Crop   /   Ctrl + arrows to move"),
                     Look => Some("Light"),
                     Temperature => Some("Color"),
                     Channel => Some(if solo {
@@ -850,6 +970,9 @@ impl App {
                     focus = body.0.len();
                 }
                 body.button(field(&self.s, c, i == self.cursor, w), Hit::Field(i));
+                if c == GlyphSet {
+                    body.line(txt(format!("  {}", tail(self.s.glyphs(), w - 4)), DIM));
+                }
                 if c == Slot {
                     body.button(swatches(&self.s, w, true), Hit::Swatches);
                     let n = self.s.get(Levels);
@@ -907,6 +1030,7 @@ impl App {
                                 6 => " Error spreads across three rows.",
                                 7 => " Grain stays fixed during playback.",
                                 8 => " Hard steps between tones, without noise.",
+                                10 => " Auto map measures each glyph in this font.",
                                 _ => " Smooth tones without dither.",
                             },
                             DIM,
@@ -933,21 +1057,25 @@ impl App {
                     let ext = self.s.extension(self.video().is_some());
                     if let Some(m) = &self.media {
                         let scale = 1 << self.s.get(Scale);
+                        let [_, _, width, height] = self.s.crop(m.raw.width(), m.raw.height());
+                        let size = |n: u32| {
+                            if matches!(ext, "mp4" | "mkv" | "mov") {
+                                (n * scale).div_ceil(2) * 2
+                            } else {
+                                n * scale
+                            }
+                        };
                         body.line(txt(
-                            format!(
-                                " Output   {} x {}   .{ext}",
-                                m.raw.width() * scale,
-                                m.raw.height() * scale
-                            ),
+                            format!(" Output   {} x {}   .{ext}", size(width), size(height)),
                             WHITE,
                         ));
                     }
                     body.line(Row::default());
                     body.line(txt(
                         if self.video().is_some() {
-                            " MP4 / MOV / MKV    or PNG / JPEG / WebP frame"
+                            " MP4 MOV MKV GIF   or PNG / JPEG / WebP frame"
                         } else {
-                            " PNG / JPEG / WebP"
+                            " PNG / JPEG / WebP / GIF"
                         },
                         DIM,
                     ));
@@ -1031,6 +1159,7 @@ impl App {
         };
         self.view = View {
             zoom,
+            crop: None,
             x: pan(self.view.x, x, self.canvas.0),
             y: pan(self.view.y, y, self.canvas.1),
         };
@@ -1066,6 +1195,8 @@ impl App {
         };
         let press = |c| KeyEvent::new(Char(c), KeyModifiers::NONE);
         match hit {
+            Hit::ApplyText => self.key(KeyEvent::new(Enter, KeyModifiers::NONE))?,
+            Hit::CancelText => self.typing = None,
             Hit::Tabs => {
                 let tab = (x / 12).min(3) as usize;
                 if let Some(prev) = self.menu.take() {
@@ -1128,8 +1259,12 @@ impl App {
             Hit::Field(i) => {
                 self.cursor = i;
                 let c = self.fields()[i];
-                if c == Save {
+                if c == CustomText {
+                    self.key(KeyEvent::new(Enter, KeyModifiers::NONE))?;
+                } else if c == Save {
                     self.key(KeyEvent::new(Char('s'), KeyModifiers::CONTROL))?;
+                } else if c == Blank {
+                    self.change(Blank, 1);
                 } else if c == Bits {
                     self.change(Bits, if x < w / 2 { -1 } else { 1 });
                 } else if c.options().is_some() {
@@ -1309,8 +1444,15 @@ fn events(
             win.terminal(panel.parser(cols, rows)?);
             dirty = false;
         }
-        win.present(app.view);
-        if let Some(action) = win.poll() {
+        let mut view = app.view;
+        if app.tab == 3 && app.s.get(Crop) != 0 {
+            view.crop = app
+                .media
+                .as_ref()
+                .map(|m| app.s.crop(m.raw.width(), m.raw.height()));
+        }
+        win.present(view);
+        if let Some(action) = win.poll(app.typing.is_some()) {
             dirty = true;
             let result = match action {
                 Action::Close => break,
@@ -1340,7 +1482,7 @@ fn events(
                 Action::Wheel(delta, x, y) => {
                     if x >= 0 {
                         app.zoom(delta, Some((x, y)));
-                    } else if !app.help {
+                    } else if !app.help && app.typing.is_none() {
                         app.change(app.fields()[app.cursor], delta);
                     }
                     Ok(())
@@ -1466,9 +1608,53 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn fine_ascii_and_export_keys() {
+        let mut a = app();
+        a.follow(Angle);
+        a.key(KeyEvent::new(Left, KeyModifiers::CONTROL)).unwrap();
+        assert_eq!(a.s.label(Angle), "29.9deg");
+        press(&mut a, Right);
+        assert_eq!(a.s.label(Angle), "30.9deg");
+        a.s.set(Mode, 10);
+        a.follow(CustomText);
+        for k in [Enter, Char('Q'), Char('+'), Char('E'), Char('a'), Enter] {
+            press(&mut a, k);
+        }
+        assert!(!a.quit && a.tab == 0);
+        assert_eq!(a.s.glyphs(), "Q+Ea");
+        a.follow(Blank);
+        press(&mut a, Enter);
+        assert_eq!(a.s.get(Blank), 0);
+        press(&mut a, Char('e'));
+        press(&mut a, Left);
+        assert_eq!(a.s.extension(false), "gif");
+        a.follow(Crop);
+        press(&mut a, Right);
+        press(&mut a, Right);
+        a.follow(BoxScale);
+        press(&mut a, Left);
+        a.key(KeyEvent::new(Right, KeyModifiers::CONTROL)).unwrap();
+        assert_eq!(a.s.crop(300, 100), [102, 1, 99, 99]);
+        assert_eq!(
+            Settings::load(&serde_json::to_vec(&a.s).unwrap()).unwrap(),
+            a.s
+        );
+    }
+    #[test]
     fn old_looks_upgrade() {
         let s = Settings::default();
         let mut v = serde_json::to_value(s).unwrap();
+        v["values"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(Save as usize + 1);
+        for key in ["fractions", "chars"] {
+            v.as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(
+            Settings::load(&serde_json::to_vec(&v).unwrap()).unwrap(),
+            Settings::default()
+        );
         v.as_object_mut().unwrap().remove("swatches");
         v["values"]
             .as_array_mut()

@@ -238,7 +238,7 @@ fn run(requests: Receiver<Request>, tx: &Sender<Notice>, frames: &Frames) -> Res
                     if media.video.is_some() {
                         s.set(crate::settings::Control::Cutout, 0);
                     }
-                    if s == settings && original == bypass {
+                    if s.same_preview(&settings) && original == bypass {
                         continue;
                     }
                     settings = s;

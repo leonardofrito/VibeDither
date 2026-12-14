@@ -22,6 +22,7 @@ use windows_sys::{
 
 #[derive(Default, Clone, Copy, PartialEq)]
 pub struct View {
+    pub crop: Option<[u32; 4]>,
     pub zoom: i32,
     pub x: i32,
     pub y: i32,
@@ -171,6 +172,7 @@ fn key(msg: &MSG) -> Option<KeyEvent> {
     let shift = mods.contains(KeyModifiers::SHIFT);
     let vk = msg.wParam as u16;
     let code = match vk {
+        VK_BACK => Backspace,
         VK_LEFT => Left,
         VK_RIGHT => Right,
         VK_UP => Up,
@@ -211,7 +213,7 @@ impl Window {
             let hwnd = CreateWindowExW(
                 WS_EX_ACCEPTFILES | WS_EX_APPWINDOW,
                 class,
-                w!("Vibe Dither  /  2.2"),
+                w!("Vibe Dither  /  2.3"),
                 WS_OVERLAPPEDWINDOW,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
@@ -324,7 +326,7 @@ impl Window {
             true
         }
     }
-    pub fn poll(&mut self) -> Option<Action> {
+    pub fn poll(&mut self, typing: bool) -> Option<Action> {
         if self.measure() {
             return Some(Action::Resize);
         }
@@ -345,7 +347,12 @@ impl Window {
                     }
                     WM_KEYDOWN => {
                         if let Some(k) = key(&msg) {
-                            return Some(Action::Key(k));
+                            if !typing
+                                || !matches!(k.code, Char(_))
+                                || k.modifiers.contains(KeyModifiers::CONTROL)
+                            {
+                                return Some(Action::Key(k));
+                            }
                         }
                         TranslateMessage(&msg);
                     }
@@ -558,6 +565,26 @@ impl Window {
                 DIB_RGB_COLORS,
                 SRCCOPY,
             );
+            if let Some([left, top, bw, bh]) = self.view.crop {
+                let edge = |n: u32, d: i32, src: i32| {
+                    (n as i64 * d as i64 / src as i64).min(d as i64) as i32
+                };
+                let mut rect = RECT {
+                    left: x + edge(left, dw, sw),
+                    top: y + edge(top, dh, sh),
+                    right: x + edge(left + bw, dw, sw),
+                    bottom: y + edge(top + bh, dh, sh),
+                };
+                for rgb in [0x000000, 0x6dff3d, 0x6dff3d, 0x000000] {
+                    if rect.right <= rect.left || rect.bottom <= rect.top {
+                        break;
+                    }
+                    let brush = CreateSolidBrush(rgb);
+                    FrameRect(dc, &rect, brush);
+                    DeleteObject(brush);
+                    InflateRect(&mut rect, -1, -1);
+                }
+            }
         } else {
             PatBlt(dc, 0, 0, cw, ch, BLACKNESS);
         }
